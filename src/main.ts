@@ -1070,8 +1070,6 @@ const autoplayState = {
 type PlatformState = (typeof gameState.platforms)[number];
 
 let autoplayToggleElement: HTMLDivElement | null = null;
-let autoplayMarkerMaterial: THREE.MeshBasicMaterial | null = null;
-
 let simulationSpeed = 1;
 let autoplayFrame = 0;
 
@@ -2197,24 +2195,6 @@ function updateAutoplay() {
     return;
   }
 
-  if (!autoplayMarkerMaterial) {
-    autoplayMarkerMaterial = new THREE.MeshBasicMaterial({
-      color: 0xff00ff,
-      transparent: true,
-      opacity: 0.6,
-      depthTest: false,
-    });
-  }
-
-  if (!currentTarget.marker) {
-    const markerGeometry = new THREE.CylinderGeometry(0.4, 0.4, 0.05, 24);
-    const markerMesh = new THREE.Mesh(markerGeometry, autoplayMarkerMaterial);
-    markerMesh.rotation.x = Math.PI / 2;
-    markerMesh.renderOrder = 10;
-    currentTarget.marker = markerMesh;
-    scene.add(markerMesh);
-  }
-
   const playerBottom = gameState.player.position.y - gameState.player.radius;
   const platformTop = platform.position.y + 0.5;
   const verticalDelta = platformTop - playerBottom;
@@ -2272,6 +2252,10 @@ function updateAutoplay() {
   const updatedLandingX = projectPlatformX(platform, updatedTimeToLand);
   currentTarget.landingX = updatedLandingX;
 
+  if (currentTarget.marker) {
+    disposeAutoplayMarker(currentTarget);
+  }
+
   const playerLoop = toLoopCoordinate(playerX, halfWidth, worldWidth);
   const targetLoop = toLoopCoordinate(updatedLandingX, halfWidth, worldWidth);
   currentTarget.targetLoop = targetLoop;
@@ -2282,11 +2266,6 @@ function updateAutoplay() {
     halfWidth,
     worldWidth
   );
-
-  if (currentTarget.marker) {
-    const markerY = platform.position.y + gameState.world.offset + 0.6;
-    currentTarget.marker.position.set(displayLandingX, markerY, 0);
-  }
 
   const deltaToTargetX = displayLandingX - playerX;
   const absDeltaToTargetX = Math.abs(deltaToTargetX);
