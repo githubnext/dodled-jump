@@ -1044,6 +1044,16 @@ type AutoplayTarget = {
   completed: boolean;
 };
 
+type GameRunStartDetail = {
+  runId: number;
+};
+
+type GameRunEndDetail = {
+  runId: number;
+  finalScore: number;
+  completedRuns: number;
+};
+
 type AutoplayLevel = 0 | 1 | 2 | 3 | 4;
 
 const AUTOPLAY_LEVEL_SEQUENCE: AutoplayLevel[] = [0, 4, 3, 2, 1];
@@ -1084,6 +1094,175 @@ const autoplayState = {
     doubleJumpCeiling: 6.0,
   },
 };
+
+const automationState = {
+  nextRunId: 1,
+  activeRunId: null as number | null,
+  completedRuns: 0,
+  lastFinalScore: 0,
+};
+
+function markGameStarted() {
+  if (automationState.activeRunId !== null) {
+    return;
+  }
+
+  const runId = automationState.nextRunId++;
+  automationState.activeRunId = runId;
+
+  console.info(`[Autoplay] Run ${runId} started`);
+
+  document.dispatchEvent(
+    new CustomEvent<GameRunStartDetail>("dodled:game-start", {
+      detail: { runId },
+    })
+  );
+}
+
+function markGameEnded(finalScore: number) {
+  const activeRunId = automationState.activeRunId;
+  if (activeRunId === null) {
+    return;
+  }
+
+  automationState.activeRunId = null;
+  automationState.completedRuns += 1;
+  automationState.lastFinalScore = finalScore;
+
+  const detail: GameRunEndDetail = {
+    runId: activeRunId,
+    finalScore,
+    completedRuns: automationState.completedRuns,
+  };
+
+  console.info(
+    `[Autoplay] Run ${detail.runId} ended with score ${detail.finalScore} (${detail.completedRuns} completed)`
+  );
+
+  document.dispatchEvent(
+    new CustomEvent<GameRunEndDetail>("dodled:game-end", {
+      detail,
+    })
+  );
+}
+
+function resetAutomationTracking() {
+  automationState.nextRunId = 1;
+  automationState.activeRunId = null;
+  automationState.completedRuns = 0;
+  automationState.lastFinalScore = 0;
+}
+
+function waitForCompletedRuns(
+  targetRuns: number
+): Promise<GameRunEndDetail> {
+  const safeTarget = Math.max(1, targetRuns);
+
+  if (automationState.completedRuns >= safeTarget) {
+    const runId = Math.max(1, automationState.nextRunId - 1);
+    return Promise.resolve({
+      runId,
+      finalScore: automationState.lastFinalScore,
+      completedRuns: automationState.completedRuns,
+    });
+  }
+
+  return new Promise((resolve) => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<GameRunEndDetail>).detail;
+      if (detail.completedRuns >= safeTarget) {
+        document.removeEventListener("dodled:game-end", handler);
+        resolve(detail);
+      }
+    };
+
+    document.addEventListener("dodled:game-end", handler);
+  });
+}
+
+type GameOverOptions = {
+  playSound?: boolean;
+};
+
+function finishCurrentRun(options?: GameOverOptions) {
+  if (!gameState.gameStarted && !gameState.introAnimation.active) {
+    return;
+  }
+
+  const { playSound = true } = options ?? {};
+  const finalScore = gameState.score;
+
+  markGameEnded(finalScore);
+
+  if (playSound) {
+    createFallSound();
+  }
+
+  stopBackgroundMusic();
+
+  gameState.gameStarted = false;
+  gameState.introAnimation.active = false;
+  gameState.introAnimation.progress = 0;
+  gameState.introAnimation.delayProgress = 0;
+
+  updateCursorVisibility();
+  gameState.player.position.x = 0;
+  gameState.player.position.y = 0;
+  gameState.player.velocity.x = 0;
+  gameState.player.velocity.y = 0;
+  gameState.player.spinning = false;
+  gameState.player.spinProgress = 0;
+  gameState.player.doubleJumpAvailable = false;
+  gameState.player.hasDoubleJumped = false;
+  resetAutoplayState();
+  gameState.score = 0;
+  gameState.world.offset = 0;
+  gameState.world.targetOffset = 0;
+
+  cameraState.animating = false;
+  cameraState.animationProgress = 0;
+  camera.position.set(
+    cameraState.introPosition.x,
+    cameraState.introPosition.y,
+    cameraState.introPosition.z
+  );
+
+  gameState.platforms.forEach((platform) => {
+    platform.cubes.forEach((cube) => scene.remove(cube.mesh));
+  });
+  gameState.platforms = [];
+  gameState.nextPlatformY = 2;
+  globalPlatformCounter = 0;
+  createPlatform(0, -2);
+  generatePlatforms();
+
+  gameState.explosions.forEach((explosion) => {
+    scene.remove(explosion.particles);
+    explosion.particles.geometry.dispose();
+    if (explosion.particles.material instanceof THREE.Material) {
+      explosion.particles.material.dispose();
+    }
+  });
+  gameState.explosions = [];
+
+  const positions = particles.geometry.attributes.position
+    .array as Float32Array;
+  const gridSize = Math.ceil(Math.sqrt(particleCount));
+  for (let i = 0; i < particleCount; i++) {
+    const i3 = i * 3;
+    const gridX = i % gridSize;
+    const gridY = Math.floor(i / gridSize);
+    const cellWidth = 80 / gridSize;
+    const cellHeight = 160 / gridSize;
+
+    positions[i3] = gridX * cellWidth + Math.random() * cellWidth - 40;
+    positions[i3 + 1] = gridY * cellHeight + Math.random() * cellHeight - 80;
+    positions[i3 + 2] = (Math.random() - 0.5) * 30;
+  }
+  particles.geometry.attributes.position.needsUpdate = true;
+
+  return finalScore;
+}
 
 type PlatformState = (typeof gameState.platforms)[number];
 
@@ -2612,6 +2791,7 @@ function updateGame() {
       // Animation complete, start the game
       gameState.introAnimation.active = false;
       gameState.gameStarted = true;
+      markGameStarted();
     }
 
     // Check platform collisions during intro to end animation early
@@ -2661,6 +2841,7 @@ function updateGame() {
             // Hit platform - end intro and start game
             gameState.introAnimation.active = false;
             gameState.gameStarted = true;
+            markGameStarted();
             gameState.player.position.y = cubeTop + playerRadius;
             gameState.player.velocity.y = gameState.jumpVelocity;
 
@@ -3018,81 +3199,7 @@ function updateGame() {
 
   // Game over check (fell too far below screen) - now relative to world position
   if (gameState.player.position.y + gameState.world.offset < -10) {
-    // Play fall sound effect
-    createFallSound();
-
-    // Stop background music when game ends
-    stopBackgroundMusic();
-
-    // Reset game state
-    gameState.gameStarted = false;
-    gameState.introAnimation.active = false;
-    gameState.introAnimation.progress = 0;
-    gameState.introAnimation.delayProgress = 0; // Reset delay progress
-
-    // Show cursor when game ends
-    updateCursorVisibility();
-    gameState.player.position.x = 0;
-    gameState.player.position.y = 0;
-    gameState.player.velocity.x = 0;
-    gameState.player.velocity.y = 0;
-    gameState.player.spinning = false;
-    gameState.player.spinProgress = 0;
-    gameState.player.doubleJumpAvailable = false;
-    gameState.player.hasDoubleJumped = false;
-    resetAutoplayState();
-    gameState.score = 0;
-    gameState.world.offset = 0;
-    gameState.world.targetOffset = 0;
-
-    // Reset camera to intro position
-    cameraState.animating = false;
-    cameraState.animationProgress = 0;
-    camera.position.set(
-      cameraState.introPosition.x,
-      cameraState.introPosition.y,
-      cameraState.introPosition.z
-    );
-
-    // Clear platforms and regenerate
-    gameState.platforms.forEach((platform) => {
-      platform.cubes.forEach((cube) => scene.remove(cube.mesh));
-    });
-    gameState.platforms = [];
-    gameState.nextPlatformY = 2;
-    globalPlatformCounter = 0; // Reset the global counter
-    createPlatform(0, -2);
-    generatePlatforms();
-
-    // Clear explosions
-    gameState.explosions.forEach((explosion) => {
-      scene.remove(explosion.particles);
-      explosion.particles.geometry.dispose();
-      if (explosion.particles.material instanceof THREE.Material) {
-        explosion.particles.material.dispose();
-      }
-    });
-    gameState.explosions = [];
-
-    // Reset particle positions around the reset world position with better distribution
-    const positions = particles.geometry.attributes.position
-      .array as Float32Array;
-    for (let i = 0; i < particleCount; i++) {
-      const i3 = i * 3;
-
-      // Use the same stratified sampling approach as initial setup for consistent distribution
-      const gridSize = Math.ceil(Math.sqrt(particleCount));
-      const gridX = i % gridSize;
-      const gridY = Math.floor(i / gridSize);
-
-      const cellWidth = 80 / gridSize;
-      const cellHeight = 160 / gridSize;
-
-      positions[i3] = gridX * cellWidth + Math.random() * cellWidth - 40; // x - even distribution
-      positions[i3 + 1] = gridY * cellHeight + Math.random() * cellHeight - 80; // y - even distribution
-      positions[i3 + 2] = (Math.random() - 0.5) * 30; // z - wider depth spread
-    }
-    particles.geometry.attributes.position.needsUpdate = true;
+    finishCurrentRun();
   }
 
   // Show/hide start prompt based on game state (always check this)
@@ -3410,6 +3517,82 @@ autoplayToggleElement.addEventListener("keydown", (event) => {
 
 document.body.appendChild(autoplayToggleElement);
 updateAutoplayToggleUI();
+
+type AutomationBridge = {
+  setAutoplayLevel(level: AutoplayLevel): void;
+  enableAutoplay(level?: AutoplayLevel): void;
+  disableAutoplay(): void;
+  advanceAutoplayLevel(): void;
+  getAutoplayLevel(): AutoplayLevel;
+  getAutoplayLabel(): string;
+  getAutoplayEnabled(): boolean;
+  setSimulationSpeed(multiplier: number): void;
+  resetRunTracking(): void;
+  getAutomationState(): {
+    nextRunId: number;
+    activeRunId: number | null;
+    completedRuns: number;
+    lastFinalScore: number;
+  };
+  waitForCompletedRuns(targetRuns: number): Promise<GameRunEndDetail>;
+  startGame(): void;
+  forceGameOver(): void;
+};
+
+const automationBridge: AutomationBridge = {
+  setAutoplayLevel(level) {
+    setAutoplayLevel(level);
+  },
+  enableAutoplay(level = 3) {
+    const normalizedLevel = level === 0 ? 1 : level;
+    setAutoplayLevel(normalizedLevel);
+  },
+  disableAutoplay() {
+    setAutoplayLevel(0);
+  },
+  advanceAutoplayLevel() {
+    cycleAutoplayLevel();
+  },
+  getAutoplayLevel() {
+    return autoplayState.level;
+  },
+  getAutoplayLabel() {
+    return AUTOPLAY_LEVEL_LABEL[autoplayState.level];
+  },
+  getAutoplayEnabled() {
+    return autoplayState.enabled;
+  },
+  setSimulationSpeed(multiplier: number) {
+    setSimulationSpeed(multiplier);
+  },
+  resetRunTracking() {
+    resetAutomationTracking();
+  },
+  getAutomationState() {
+    return {
+      nextRunId: automationState.nextRunId,
+      activeRunId: automationState.activeRunId,
+      completedRuns: automationState.completedRuns,
+      lastFinalScore: automationState.lastFinalScore,
+    };
+  },
+  waitForCompletedRuns(targetRuns) {
+    return waitForCompletedRuns(targetRuns);
+  },
+  startGame() {
+    startGame();
+  },
+  forceGameOver() {
+    console.info("[Autoplay] Force game over requested by automation bridge");
+    finishCurrentRun({ playSound: false });
+  },
+};
+
+const globalWindow = window as typeof window & {
+  dodled?: AutomationBridge;
+};
+
+globalWindow.dodled = automationBridge;
 
 // Add UI for LGTM 2025 text
 const lgtmElement = document.createElement("div");

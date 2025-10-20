@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "record:scenarios": "playwright test --config=playwright.config.ts --project=chromium"
   },
   "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.8.1",
     "typescript": "~5.8.3",
     "vite": "^6.3.5"
   },
