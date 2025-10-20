@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "record:scenarios": "playwright test --config=playwright.config.ts --project=chromium"
+    "record:scenarios": "playwright test --config=playwright.config.ts --project=chromium",
+    "stats:histogram": "playwright test --config=playwright.config.ts --project=chromium tests/playwright/autoplay.histogram.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",

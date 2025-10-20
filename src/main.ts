@@ -1054,6 +1054,12 @@ type GameRunEndDetail = {
   completedRuns: number;
 };
 
+type GameScoreResetDetail = {
+  runId: number;
+  finalScore: number;
+  scoreResetCount: number;
+};
+
 type AutoplayLevel = 0 | 1 | 2 | 3 | 4;
 
 const AUTOPLAY_LEVEL_SEQUENCE: AutoplayLevel[] = [0, 4, 3, 2, 1];
@@ -1080,8 +1086,8 @@ const autoplayState = {
     doubleJumpPreferredGap: 1.8,
     doubleJumpNearCeilingMargin: 0.35,
     mediumLandingErrorStd: 0.18,
-    lowLandingErrorStd: 0.35,
-    highLandingErrorStd: 0.08,
+    lowLandingErrorStd: 2,
+    highLandingErrorStd: 0.02,
     landingErrorClamp: 0.5,
     upHoldFrames: 5,
     alignStopTolerance: 0.04,
@@ -1100,6 +1106,7 @@ const automationState = {
   activeRunId: null as number | null,
   completedRuns: 0,
   lastFinalScore: 0,
+  scoreResetCount: 0,
 };
 
 function markGameStarted() {
@@ -1151,11 +1158,10 @@ function resetAutomationTracking() {
   automationState.activeRunId = null;
   automationState.completedRuns = 0;
   automationState.lastFinalScore = 0;
+  automationState.scoreResetCount = 0;
 }
 
-function waitForCompletedRuns(
-  targetRuns: number
-): Promise<GameRunEndDetail> {
+function waitForCompletedRuns(targetRuns: number): Promise<GameRunEndDetail> {
   const safeTarget = Math.max(1, targetRuns);
 
   if (automationState.completedRuns >= safeTarget) {
@@ -1193,6 +1199,20 @@ function finishCurrentRun(options?: GameOverOptions) {
   const finalScore = gameState.score;
 
   markGameEnded(finalScore);
+
+  automationState.scoreResetCount += 1;
+
+  const scoreResetDetail: GameScoreResetDetail = {
+    runId: Math.max(1, automationState.nextRunId - 1),
+    finalScore,
+    scoreResetCount: automationState.scoreResetCount,
+  };
+
+  document.dispatchEvent(
+    new CustomEvent<GameScoreResetDetail>("dodled:score-reset", {
+      detail: scoreResetDetail,
+    })
+  );
 
   if (playSound) {
     createFallSound();
@@ -1262,6 +1282,33 @@ function finishCurrentRun(options?: GameOverOptions) {
   particles.geometry.attributes.position.needsUpdate = true;
 
   return finalScore;
+}
+
+function waitForScoreResets(
+  targetCount: number
+): Promise<GameScoreResetDetail> {
+  const safeTarget = Math.max(1, targetCount);
+
+  if (automationState.scoreResetCount >= safeTarget) {
+    const runId = Math.max(1, automationState.nextRunId - 1);
+    return Promise.resolve({
+      runId,
+      finalScore: automationState.lastFinalScore,
+      scoreResetCount: automationState.scoreResetCount,
+    });
+  }
+
+  return new Promise((resolve) => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<GameScoreResetDetail>).detail;
+      if (detail.scoreResetCount >= safeTarget) {
+        document.removeEventListener("dodled:score-reset", handler);
+        resolve(detail);
+      }
+    };
+
+    document.addEventListener("dodled:score-reset", handler);
+  });
 }
 
 type PlatformState = (typeof gameState.platforms)[number];
@@ -3533,10 +3580,13 @@ type AutomationBridge = {
     activeRunId: number | null;
     completedRuns: number;
     lastFinalScore: number;
+    scoreResetCount: number;
   };
   waitForCompletedRuns(targetRuns: number): Promise<GameRunEndDetail>;
+  waitForScoreResets(targetCount: number): Promise<GameScoreResetDetail>;
   startGame(): void;
   forceGameOver(): void;
+  getScore(): number;
 };
 
 const automationBridge: AutomationBridge = {
@@ -3574,10 +3624,14 @@ const automationBridge: AutomationBridge = {
       activeRunId: automationState.activeRunId,
       completedRuns: automationState.completedRuns,
       lastFinalScore: automationState.lastFinalScore,
+      scoreResetCount: automationState.scoreResetCount,
     };
   },
   waitForCompletedRuns(targetRuns) {
     return waitForCompletedRuns(targetRuns);
+  },
+  waitForScoreResets(targetCount) {
+    return waitForScoreResets(targetCount);
   },
   startGame() {
     startGame();
@@ -3585,6 +3639,9 @@ const automationBridge: AutomationBridge = {
   forceGameOver() {
     console.info("[Autoplay] Force game over requested by automation bridge");
     finishCurrentRun({ playSound: false });
+  },
+  getScore() {
+    return gameState.score;
   },
 };
 
@@ -3678,7 +3735,7 @@ function animate() {
   requestAnimationFrame(animate);
 
   // Update game logic
-  const steps = Math.max(1, Math.min(120, simulationSpeed));
+  const steps = Math.max(1, Math.min(1000, simulationSpeed));
   for (let i = 0; i < steps; i++) {
     updateGame();
   }

@@ -11,6 +11,7 @@ type AutomationState = {
   activeRunId: number | null;
   completedRuns: number;
   lastFinalScore: number;
+  scoreResetCount: number;
 };
 
 const recordingsRoot = process.env.DODLED_RECORDINGS_DIR ?? "recordings/playwright";
@@ -43,6 +44,12 @@ for (const scenario of selectScenarios(autoplayScenarios)) {
   test.describe(`Autoplay scenario: ${scenario.name}`, () => {
     test(scenario.description, async ({ page }, testInfo) => {
       test.setTimeout(180_000);
+
+      if (process.env.DEBUG) {
+        page.on("console", (msg) =>
+          console.log(`[page:${msg.type()}] ${msg.text()}`)
+        );
+      }
 
       await page.goto("/");
 
@@ -79,34 +86,51 @@ for (const scenario of selectScenarios(autoplayScenarios)) {
 
       let lastState: AutomationState | null = null;
       for (let target = 1; target <= scenario.gamesToPlay; target++) {
-        const waitPromise = page.waitForFunction(
-          ({ runTarget }) => {
-            const bridge = (window as any).dodled;
-            if (!bridge) return undefined;
-            const state = bridge.getAutomationState();
-            return state.completedRuns >= runTarget ? state : undefined;
-          },
-          { runTarget: target }
-        ).then((handle) => handle.jsonValue());
+        const startTime = Date.now();
+        while (true) {
+          lastState = (await page.evaluate(
+            () => (window as any).dodled.getAutomationState()
+          )) as AutomationState;
 
-        let timeoutHandle: NodeJS.Timeout | undefined;
-        if (scenario.maxRunTimeMs) {
-          timeoutHandle = setTimeout(() => {
-            page
-              .evaluate(() => (window as any).dodled.forceGameOver())
-              .catch((error) =>
-                console.warn("[dodled] forceGameOver timer error", error)
+          if (lastState.completedRuns >= target) {
+            if (process.env.DEBUG) {
+              console.log(
+                `[autoplay] target ${target} reached with state`,
+                lastState
               );
-          }, scenario.maxRunTimeMs);
+            }
+            break;
+          }
+
+          const elapsed = Date.now() - startTime;
+          if (scenario.maxRunTimeMs && elapsed > scenario.maxRunTimeMs) {
+            if (process.env.DEBUG) {
+              console.log(
+                `[autoplay] forcing game over after ${elapsed}ms, current state`,
+                lastState
+              );
+            }
+            await page.evaluate(() => (window as any).dodled.forceGameOver());
+            await page.waitForTimeout(100);
+            continue;
+          }
+
+          await page.waitForTimeout(100);
         }
 
-        lastState = (await waitPromise) as AutomationState;
+        const isFinalRun = target === scenario.gamesToPlay;
+        await page.evaluate(
+          ({ disable }) => {
+            const bridge = (window as any).dodled;
+            if (disable) {
+              bridge.disableAutoplay();
+            }
+            bridge.forceGameOver();
+          },
+          { disable: isFinalRun }
+        );
 
-        if (timeoutHandle) {
-          clearTimeout(timeoutHandle);
-        }
-
-        if (target < scenario.gamesToPlay) {
+        if (!isFinalRun) {
           await page.evaluate(() => (window as any).dodled.startGame());
           await ensureRunActive();
         }
@@ -119,16 +143,33 @@ for (const scenario of selectScenarios(autoplayScenarios)) {
       const settleMs = scenario.settleMs ?? 3000;
       if (settleMs > 0) {
         await page.waitForTimeout(settleMs);
+        if (process.env.DEBUG) {
+          console.log(`[autoplay] settle wait (${settleMs}ms) finished`);
+        }
       }
 
+      await page.close();
+
       const video = await page.video();
+      if (process.env.DEBUG) {
+        console.log(`[autoplay] page.video() ->`, Boolean(video));
+      }
       if (video) {
         const outputDir = path.resolve(recordingsRoot);
         await fs.mkdir(outputDir, { recursive: true });
         const fileName = scenario.videoFile ?? `${scenario.name}.webm`;
         const finalPath = path.join(outputDir, fileName);
+        if (process.env.DEBUG) {
+          console.log(`[autoplay] saving video to ${finalPath}`);
+        }
         await video.saveAs(finalPath);
+        if (process.env.DEBUG) {
+          console.log(`[autoplay] video saved, deleting from context`);
+        }
         await video.delete();
+        if (process.env.DEBUG) {
+          console.log(`[autoplay] video deleted after save`);
+        }
         testInfo.attachments.push({
           name: "autoplay-video",
           contentType: "video/webm",
@@ -137,12 +178,18 @@ for (const scenario of selectScenarios(autoplayScenarios)) {
       }
 
       const stateJson = JSON.stringify(lastState, null, 2);
+      if (process.env.DEBUG) {
+        console.log(`[autoplay] final state ${stateJson}`);
+      }
 
       testInfo.attachments.push({
         name: "run-summary",
         contentType: "application/json",
         body: Buffer.from(stateJson),
       });
+      if (process.env.DEBUG) {
+        console.log(`[autoplay] test for scenario "${scenario.name}" completed`);
+      }
     });
   });
 }
