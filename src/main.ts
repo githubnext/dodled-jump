@@ -1029,6 +1029,8 @@ type AutoplayTarget = {
   platformIndex: number;
   requiresDoubleJump: boolean;
   prefersDoubleJump: boolean;
+  idealLandingX: number;
+  landingErrorOffset: number;
   landingX: number;
   direction: -1 | 0 | 1;
   aligned: boolean;
@@ -1042,12 +1044,24 @@ type AutoplayTarget = {
   completed: boolean;
 };
 
+type AutoplayLevel = 0 | 1 | 2 | 3 | 4;
+
+const AUTOPLAY_LEVEL_SEQUENCE: AutoplayLevel[] = [0, 4, 3, 2, 1];
+const AUTOPLAY_LEVEL_LABEL: Record<AutoplayLevel, string> = {
+  0: "OFF",
+  1: "LOW",
+  2: "MEDIUM",
+  3: "HIGH",
+  4: "PERFECT",
+};
+
 const autoplayState = {
   enabled: false,
   currentTarget: null as AutoplayTarget | null,
   lastDoubleJumpTarget: null as number | null,
   upHoldFramesRemaining: 0,
   currentDirection: 0 as -1 | 0 | 1,
+  level: 0 as AutoplayLevel,
   config: {
     maxLookahead: 12,
     minAboveClearance: 0.05,
@@ -1055,6 +1069,10 @@ const autoplayState = {
     doubleJumpVelocityThreshold: 0.08,
     doubleJumpPreferredGap: 1.8,
     doubleJumpNearCeilingMargin: 0.35,
+    mediumLandingErrorStd: 0.18,
+    lowLandingErrorStd: 0.35,
+    highLandingErrorStd: 0.08,
+    landingErrorClamp: 0.5,
     upHoldFrames: 5,
     alignStopTolerance: 0.04,
     alignResumeTolerance: 0.12,
@@ -1079,8 +1097,9 @@ function setSimulationSpeed(multiplier: number) {
   console.info(`[Autoplay] Simulation speed set to x${simulationSpeed}`);
 }
 
-(window as unknown as { setSimulationSpeed?: (value: number) => void }).setSimulationSpeed =
-  setSimulationSpeed;
+(
+  window as unknown as { setSimulationSpeed?: (value: number) => void }
+).setSimulationSpeed = setSimulationSpeed;
 
 function disposeAutoplayMarker(target: AutoplayTarget | null) {
   if (target && target.marker) {
@@ -1606,9 +1625,8 @@ function resetAutoplayState() {
 
 function updateAutoplayToggleUI() {
   if (!autoplayToggleElement) return;
-  autoplayToggleElement.textContent = autoplayState.enabled
-    ? "AUTO PLAY: ON"
-    : "AUTO PLAY: OFF";
+  const label = AUTOPLAY_LEVEL_LABEL[autoplayState.level];
+  autoplayToggleElement.textContent = `AUTO PLAY: ${label}`;
   autoplayToggleElement.setAttribute(
     "aria-pressed",
     autoplayState.enabled ? "true" : "false"
@@ -1616,17 +1634,36 @@ function updateAutoplayToggleUI() {
   autoplayToggleElement.style.opacity = autoplayState.enabled ? "1" : "0.6";
 }
 
-function setAutoplayEnabled(enabled: boolean) {
-  if (autoplayState.enabled === enabled) return;
-  autoplayState.enabled = enabled;
-  if (!enabled) {
-    resetAutoplayState();
+function setAutoplayLevel(level: AutoplayLevel) {
+  if (autoplayState.level === level) {
+    return;
   }
+
+  const enabled = level > 0;
+  const changingToEnabled = enabled && !autoplayState.enabled;
+  const changingToDisabled = !enabled && autoplayState.enabled;
+
+  autoplayState.level = level;
+  autoplayState.enabled = enabled;
+
+  if (changingToDisabled || changingToEnabled) {
+    resetAutoplayState();
+  } else {
+    disposeAutoplayMarker(autoplayState.currentTarget);
+    autoplayState.currentTarget = null;
+    autoplayState.lastDoubleJumpTarget = null;
+    autoplayState.upHoldFramesRemaining = 0;
+    autoplayState.currentDirection = 0;
+    releaseAutoplayInputs();
+  }
+
   updateAutoplayToggleUI();
 }
 
-function toggleAutoplay() {
-  setAutoplayEnabled(!autoplayState.enabled);
+function cycleAutoplayLevel() {
+  const currentIndex = AUTOPLAY_LEVEL_SEQUENCE.indexOf(autoplayState.level);
+  const nextIndex = (currentIndex + 1) % AUTOPLAY_LEVEL_SEQUENCE.length;
+  setAutoplayLevel(AUTOPLAY_LEVEL_SEQUENCE[nextIndex]);
 }
 
 function handleKeyDown(event: KeyboardEvent) {
@@ -1636,12 +1673,14 @@ function handleKeyDown(event: KeyboardEvent) {
 
   if (event.code === "KeyT") {
     simulationSpeed = simulationSpeed === 1 ? 50 : 1;
-    console.info(`[Autoplay] Turbo ${simulationSpeed === 1 ? "off" : "on (x50)"}`);
+    console.info(
+      `[Autoplay] Turbo ${simulationSpeed === 1 ? "off" : "on (x50)"}`
+    );
     return;
   }
 
   if (event.code === "KeyP") {
-    toggleAutoplay();
+    cycleAutoplayLevel();
     return;
   }
 
@@ -1736,6 +1775,32 @@ function applyAutoplayDirection(direction: -1 | 0 | 1) {
   autoplayState.currentDirection = direction;
   gameState.keys.left = direction === -1;
   gameState.keys.right = direction === 1;
+}
+
+function sampleNormal(mean: number, stdDev: number): number {
+  if (stdDev <= 0) return mean;
+  let u = 0;
+  let v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  const mag = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+  return mean + stdDev * mag;
+}
+
+function getLandingErrorStdForLevel(level: AutoplayLevel): number {
+  const config = autoplayState.config;
+  switch (level) {
+    case 1:
+      return Math.max(0, config.lowLandingErrorStd);
+    case 2:
+      return Math.max(0, config.mediumLandingErrorStd);
+    case 3:
+      return Math.max(0, config.highLandingErrorStd);
+    case 4:
+      return 0;
+    default:
+      return 0;
+  }
 }
 
 function computeBaseRise(): number {
@@ -1919,9 +1984,10 @@ function selectAutoplayTarget(): AutoplayTarget | null {
     gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
       ? computeDoubleRise()
       : 0;
-  const effectiveDoubleReach = extraRise > 0
-    ? Math.min(effectiveSingleReach + extraRise, config.doubleJumpCeiling)
-    : effectiveSingleReach;
+  const effectiveDoubleReach =
+    extraRise > 0
+      ? Math.min(effectiveSingleReach + extraRise, config.doubleJumpCeiling)
+      : effectiveSingleReach;
 
   const playerX = gameState.player.position.x;
   const halfWidth =
@@ -2087,7 +2153,37 @@ function selectAutoplayTarget(): AutoplayTarget | null {
   );
   const framesToImpact = Math.max(1, Math.round(timeToLand));
   const landingX = projectPlatformX(platform, timeToLand);
-  const landingLoop = toLoopCoordinate(landingX, halfWidth, worldWidth);
+  const idealDisplayLandingX = unwrapToNearest(
+    landingX,
+    playerX,
+    halfWidth,
+    worldWidth
+  );
+  const idealDeltaToTarget = idealDisplayLandingX - playerX;
+  const idealAbsDelta = Math.abs(idealDeltaToTarget);
+
+  const landingErrorStd = getLandingErrorStdForLevel(autoplayState.level);
+  const baseDistance = Math.max(idealAbsDelta, 0.35);
+  let landingErrorOffset = 0;
+  if (landingErrorStd > 0) {
+    const stdDev = baseDistance * landingErrorStd;
+    landingErrorOffset = sampleNormal(0, stdDev);
+    const clampDistance = baseDistance * autoplayState.config.landingErrorClamp;
+    if (clampDistance > 0) {
+      landingErrorOffset = THREE.MathUtils.clamp(
+        landingErrorOffset,
+        -clampDistance,
+        clampDistance
+      );
+    }
+  }
+
+  const errorDisplayLandingX = idealDisplayLandingX + landingErrorOffset;
+  const landingLoop = toLoopCoordinate(
+    errorDisplayLandingX,
+    halfWidth,
+    worldWidth
+  );
 
   const distanceRight = (landingLoop - playerLoop + worldWidth) % worldWidth;
   const distanceLeft = (playerLoop - landingLoop + worldWidth) % worldWidth;
@@ -2110,7 +2206,9 @@ function selectAutoplayTarget(): AutoplayTarget | null {
     platformIndex: platform.platformIndex,
     requiresDoubleJump,
     prefersDoubleJump: requiresDoubleJump,
-    landingX,
+    idealLandingX: landingX,
+    landingErrorOffset,
+    landingX: errorDisplayLandingX,
     direction,
     aligned: direction === 0,
     marker: undefined,
@@ -2234,7 +2332,10 @@ function updateAutoplay() {
 
   if (currentTarget.requiresDoubleJump) {
     currentTarget.prefersDoubleJump = true;
-  } else if (canAggressivelyDouble && (bigGap || (nearSingleLimit && lowUpwardVelocity))) {
+  } else if (
+    canAggressivelyDouble &&
+    (bigGap || (nearSingleLimit && lowUpwardVelocity))
+  ) {
     currentTarget.prefersDoubleJump = true;
   } else {
     currentTarget.prefersDoubleJump = false;
@@ -2250,22 +2351,35 @@ function updateAutoplay() {
   currentTarget.framesToImpact = Math.max(1, Math.round(updatedTimeToLand));
 
   const updatedLandingX = projectPlatformX(platform, updatedTimeToLand);
-  currentTarget.landingX = updatedLandingX;
+  currentTarget.idealLandingX = updatedLandingX;
+
+  const idealDisplayLandingX = unwrapToNearest(
+    updatedLandingX,
+    playerX,
+    halfWidth,
+    worldWidth
+  );
+  const errorDisplayLandingX = unwrapToNearest(
+    idealDisplayLandingX + currentTarget.landingErrorOffset,
+    playerX,
+    halfWidth,
+    worldWidth
+  );
+  currentTarget.landingX = errorDisplayLandingX;
 
   if (currentTarget.marker) {
     disposeAutoplayMarker(currentTarget);
   }
 
   const playerLoop = toLoopCoordinate(playerX, halfWidth, worldWidth);
-  const targetLoop = toLoopCoordinate(updatedLandingX, halfWidth, worldWidth);
-  currentTarget.targetLoop = targetLoop;
-
-  const displayLandingX = unwrapToNearest(
-    updatedLandingX,
-    playerX,
+  const targetLoop = toLoopCoordinate(
+    errorDisplayLandingX,
     halfWidth,
     worldWidth
   );
+  currentTarget.targetLoop = targetLoop;
+
+  const displayLandingX = errorDisplayLandingX;
 
   const deltaToTargetX = displayLandingX - playerX;
   const absDeltaToTargetX = Math.abs(deltaToTargetX);
@@ -2287,7 +2401,10 @@ function updateAutoplay() {
   let nextDirection = currentTarget.direction;
 
   if (currentTarget.direction === 0) {
-    if (absDeltaToTargetX > config.alignResumeTolerance && preferredDirection !== 0) {
+    if (
+      absDeltaToTargetX > config.alignResumeTolerance &&
+      preferredDirection !== 0
+    ) {
       nextDirection = preferredDirection;
       currentTarget.completed = false;
       currentTarget.aligned = false;
@@ -2307,7 +2424,10 @@ function updateAutoplay() {
       currentTarget.aligned = true;
       currentTarget.startLoopX = playerLoop;
     } else {
-      if (preferredDirection !== 0 && preferredDirection !== currentTarget.direction) {
+      if (
+        preferredDirection !== 0 &&
+        preferredDirection !== currentTarget.direction
+      ) {
         nextDirection = preferredDirection;
         currentTarget.startLoopX = playerLoop;
       }
@@ -3260,7 +3380,7 @@ autoplayToggleElement.title = "Toggle autoplay (P)";
 
 autoplayToggleElement.addEventListener("click", (event) => {
   event.preventDefault();
-  toggleAutoplay();
+  cycleAutoplayLevel();
 });
 
 autoplayToggleElement.addEventListener(
@@ -3268,7 +3388,7 @@ autoplayToggleElement.addEventListener(
   (event) => {
     event.stopPropagation();
     event.preventDefault();
-    toggleAutoplay();
+    cycleAutoplayLevel();
   },
   { passive: false }
 );
@@ -3284,7 +3404,7 @@ autoplayToggleElement.addEventListener(
 autoplayToggleElement.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
-    toggleAutoplay();
+    cycleAutoplayLevel();
   }
 });
 
