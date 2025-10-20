@@ -118,11 +118,16 @@ function getResponsiveFOV(): number {
   const maxFOV = 100; // Wider view for small screens to fit more content
   const minWidth = 320; // Minimum expected screen width
   const maxWidth = 1200; // Width at which we reach min FOV
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const fov = minFOV + (maxFOV - minFOV) * 
-    Math.min(1, Math.max(0, (maxWidth - screenWidth) / (maxWidth - minWidth)));
-  
+  const fov =
+    minFOV +
+    (maxFOV - minFOV) *
+      Math.min(
+        1,
+        Math.max(0, (maxWidth - screenWidth) / (maxWidth - minWidth))
+      );
+
   return fov;
 }
 
@@ -134,13 +139,16 @@ function getResponsiveCameraPositions() {
   const maxGameZ = 13.0; // Further back for mobile
   const minWidth = 320;
   const maxWidth = 1200;
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const t = Math.min(1, Math.max(0, (maxWidth - screenWidth) / (maxWidth - minWidth)));
-  
+  const t = Math.min(
+    1,
+    Math.max(0, (maxWidth - screenWidth) / (maxWidth - minWidth))
+  );
+
   return {
     introZ: minIntroZ + (maxIntroZ - minIntroZ) * t,
-    gameZ: minGameZ + (maxGameZ - minGameZ) * t
+    gameZ: minGameZ + (maxGameZ - minGameZ) * t,
   };
 }
 
@@ -191,11 +199,16 @@ function getResponsivePixelSize(): number {
   const maxPixelSize = 8.0; // Current desktop pixel size
   const minWidth = 320; // Minimum expected screen width
   const maxWidth = 1200; // Width at which we reach max pixel size
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const pixelSize = minPixelSize + (maxPixelSize - minPixelSize) * 
-    Math.min(1, Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth)));
-  
+  const pixelSize =
+    minPixelSize +
+    (maxPixelSize - minPixelSize) *
+      Math.min(
+        1,
+        Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth))
+      );
+
   return pixelSize;
 }
 
@@ -205,11 +218,16 @@ function getResponsiveScanlineSize(): number {
   const maxScanlineSize = 5; // Current desktop scanline size
   const minWidth = 320; // Minimum expected screen width
   const maxWidth = 1200; // Width at which we reach max scanline size
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const scanlineSize = minScanlineSize + (maxScanlineSize - minScanlineSize) * 
-    Math.min(1, Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth)));
-  
+  const scanlineSize =
+    minScanlineSize +
+    (maxScanlineSize - minScanlineSize) *
+      Math.min(
+        1,
+        Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth))
+      );
+
   return Math.round(scanlineSize);
 }
 
@@ -1010,6 +1028,10 @@ const gameState = {
 type AutoplayTarget = {
   platformIndex: number;
   requiresDoubleJump: boolean;
+  landingX: number;
+  direction: -1 | 0 | 1;
+  aligned: boolean;
+  marker?: THREE.Mesh;
 };
 
 const autoplayState = {
@@ -1024,17 +1046,31 @@ const autoplayState = {
     doubleJumpGapThreshold: 3.2,
     doubleJumpVelocityThreshold: 0.08,
     upHoldFrames: 5,
-    alignStopTolerance: 0.06,
-    alignResumeTolerance: 0.22,
+    alignStopTolerance: 0.5,
+    alignResumeTolerance: 0.2,
+    alignLeadDistance: 0.4,
     descendVelocityThreshold: -0.08,
     releaseBelowMargin: 0.05,
     reachableSlack: 0.12,
+    singleJumpCeiling: 3.8,
+    doubleJumpCeiling: 6.0,
   },
 };
 
 type PlatformState = (typeof gameState.platforms)[number];
 
 let autoplayToggleElement: HTMLDivElement | null = null;
+let autoplayMarkerMaterial: THREE.MeshBasicMaterial | null = null;
+
+function disposeAutoplayMarker(target: AutoplayTarget | null) {
+  if (target && target.marker) {
+    scene.remove(target.marker);
+    if (target.marker.geometry instanceof THREE.BufferGeometry) {
+      target.marker.geometry.dispose();
+    }
+    target.marker = undefined;
+  }
+}
 
 // High score management functions
 function loadHighScore(): number {
@@ -1148,8 +1184,6 @@ function getDifficultyPlatformSpacing(): number {
   }
 }
 
-
-
 function getDifficultyPlatformCubeCount(): number {
   // Gradually blend cube counts using probability-based selection
   // More natural transition from mostly 4 cubes to mostly 3, then mostly 2, then some 1
@@ -1159,42 +1193,42 @@ function getDifficultyPlatformCubeCount(): number {
   if (score <= 10) {
     // Score 0-10: Mostly 4 cubes (80%), some 3 cubes (20%)
     const chance4 = 0.8 - (score / 10) * 0.3; // 80% to 50%
-    
+
     if (random < chance4) return 4;
     else return 3;
   } else if (score <= 25) {
     // Score 10-25: Mix of 4 and 3, trending toward 3
     const t = (score - 10) / (25 - 10);
     const chance4 = 0.5 - t * 0.4; // 50% to 10%
-    
+
     if (random < chance4) return 4;
     else return 3;
   } else if (score <= 40) {
     // Score 25-40: Mostly 3 cubes, some 2 cubes starting to appear
     const t = (score - 25) / (40 - 25);
     const chance3 = 0.9 - t * 0.4; // 90% to 50%
-    
+
     if (random < chance3) return 3;
     else return 2;
   } else if (score <= 60) {
     // Score 40-60: Mix of 3 and 2, trending toward 2
     const t = (score - 40) / (60 - 40);
     const chance3 = 0.5 - t * 0.4; // 50% to 10%
-    
+
     if (random < chance3) return 3;
     else return 2;
   } else if (score <= 80) {
     // Score 60-80: Mostly 2 cubes, some 1 cube starting to appear
     const t = (score - 60) / (80 - 60);
     const chance2 = 0.9 - t * 0.4; // 90% to 50%
-    
+
     if (random < chance2) return 2;
     else return 1;
   } else {
     // Score 80+: Mix of 2 and 1, trending toward 1 (extreme difficulty)
     const t = Math.min(1, (score - 80) / 40); // Cap progression at score 120
     const chance2 = 0.5 - t * 0.3; // 50% to 20%
-    
+
     if (random < chance2) return 2;
     else return 1;
   }
@@ -1313,7 +1347,7 @@ function createPlatform(x: number, y: number) {
   // Get current difficulty-based properties
   const movementSpeed = getDifficultyMovementSpeed();
   const cubeCount = getDifficultyPlatformCubeCount();
-  
+
   // Calculate full viewport width for movement range
   const viewportHalfWidth =
     camera.aspect *
@@ -1450,6 +1484,11 @@ function checkPlatformCollision() {
         gameState.player.onGround = true;
         gameState.player.position.y = cubeTop + playerRadius;
 
+        disposeAutoplayMarker(autoplayState.currentTarget);
+        autoplayState.currentTarget = null;
+        releaseAutoplayInputs();
+        applyAutoplayDirection(0);
+
         // Reset double jump availability
         gameState.player.doubleJumpAvailable = true;
         gameState.player.hasDoubleJumped = false;
@@ -1533,6 +1572,7 @@ function releaseAutoplayInputs() {
 }
 
 function resetAutoplayState() {
+  disposeAutoplayMarker(autoplayState.currentTarget);
   autoplayState.currentTarget = null;
   autoplayState.lastDoubleJumpTarget = null;
   releaseAutoplayInputs();
@@ -1681,11 +1721,114 @@ function computeDoubleRise(): number {
   );
 }
 
+function getSingleJumpReach(): number {
+  const gravity = Math.abs(getDifficultyGravity());
+  if (gravity <= 0) return Infinity;
+  return (gameState.jumpVelocity * gameState.jumpVelocity) / (2 * gravity);
+}
+
+function solvePositiveQuadratic(
+  a: number,
+  b: number,
+  c: number
+): number | null {
+  if (Math.abs(a) < 1e-6) {
+    if (Math.abs(b) < 1e-6) return null;
+    const t = -c / b;
+    return t > 0 ? t : null;
+  }
+
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) return null;
+
+  const sqrtD = Math.sqrt(discriminant);
+  const denom = 2 * a;
+
+  const t1 = (-b + sqrtD) / denom;
+  const t2 = (-b - sqrtD) / denom;
+
+  const candidates: number[] = [];
+  if (t1 > 0) candidates.push(t1);
+  if (t2 > 0) candidates.push(t2);
+  if (candidates.length === 0) return null;
+  return Math.min(...candidates);
+}
+
+function estimateTimeToLanding(
+  verticalDelta: number,
+  requiresDoubleJump: boolean
+): number {
+  const gravity = getDifficultyGravity();
+  const halfG = 0.5 * gravity;
+  const currentVelocity = gameState.player.velocity.y;
+
+  if (requiresDoubleJump) {
+    const baseRise = computeBaseRise();
+    const timeToApex =
+      currentVelocity > 0 ? currentVelocity / Math.abs(gravity) : 0;
+    const remainingHeight = Math.max(0, verticalDelta - baseRise);
+    const doubleVelocity = gameState.doubleJumpVelocity;
+
+    const solve = solvePositiveQuadratic(
+      halfG,
+      doubleVelocity,
+      -remainingHeight
+    );
+    if (solve === null) return Math.max(0, timeToApex);
+    return Math.max(0, timeToApex + solve);
+  }
+
+  const solve = solvePositiveQuadratic(halfG, currentVelocity, -verticalDelta);
+  if (solve !== null) return Math.max(0, solve);
+
+  const gravityAbs = Math.abs(gravity);
+  if (gravityAbs <= 0) return 0;
+  return Math.sqrt(Math.abs(verticalDelta) / gravityAbs);
+}
+
+function projectPlatformX(platform: PlatformState, time: number): number {
+  const movement = platform.movement;
+  if (!movement.enabled || movement.speed <= 0 || time <= 0) {
+    return platform.position.x;
+  }
+
+  const range = movement.range;
+  if (range <= 0) {
+    return movement.centerX;
+  }
+
+  let offset = platform.position.x - movement.centerX;
+  let direction = movement.direction;
+  let remaining = movement.speed * time;
+  const epsilon = 1e-6;
+
+  while (remaining > epsilon) {
+    const distanceToEdge = direction > 0 ? range - offset : range + offset;
+
+    if (distanceToEdge <= epsilon) {
+      direction *= -1;
+      continue;
+    }
+
+    const travel = Math.min(remaining, distanceToEdge);
+    offset += direction * travel;
+    remaining -= travel;
+
+    if (travel >= distanceToEdge - epsilon) {
+      direction *= -1;
+    }
+  }
+
+  if (offset > range) offset = range;
+  if (offset < -range) offset = -range;
+
+  return movement.centerX + offset;
+}
+
 function getPlatformByIndex(index: number): PlatformState | null {
   return (
-    gameState.platforms.find(
-      (platform) => platform.platformIndex === index
-    ) ?? null
+    gameState.platforms.find((platform) => platform.platformIndex === index) ??
+    null
   );
 }
 
@@ -1693,16 +1836,24 @@ function selectAutoplayTarget(): AutoplayTarget | null {
   const playerBottom = gameState.player.position.y - gameState.player.radius;
   const maxLookahead = autoplayState.config.maxLookahead;
   const reachableSlack = autoplayState.config.reachableSlack;
+  const singleReach = getSingleJumpReach();
   const baseRise = computeBaseRise();
+  const effectiveSingleReach = Math.min(
+    Math.max(baseRise, singleReach),
+    autoplayState.config.singleJumpCeiling
+  );
   const extraRise =
     gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
       ? computeDoubleRise()
       : 0;
+  const effectiveDoubleReach = Math.min(
+    effectiveSingleReach + extraRise,
+    autoplayState.config.doubleJumpCeiling
+  );
 
   type Candidate = {
     platform: PlatformState;
-    delta: number;
-    requiresDoubleJump: boolean;
+    verticalDelta: number;
   };
 
   let bestSingleAbove: Candidate | null = null;
@@ -1715,36 +1866,30 @@ function selectAutoplayTarget(): AutoplayTarget | null {
 
     if (verticalDelta > autoplayState.config.minAboveClearance) {
       if (verticalDelta <= maxLookahead) {
-        if (verticalDelta <= baseRise + reachableSlack) {
-          if (!bestSingleAbove || verticalDelta < bestSingleAbove.delta) {
-            bestSingleAbove = {
-              platform,
-              delta: verticalDelta,
-              requiresDoubleJump: false,
-            };
+        if (verticalDelta <= effectiveSingleReach + reachableSlack) {
+          if (
+            !bestSingleAbove ||
+            verticalDelta < bestSingleAbove.verticalDelta
+          ) {
+            bestSingleAbove = { platform, verticalDelta };
           }
         } else if (
-          extraRise > 0 &&
-          verticalDelta <= baseRise + extraRise + reachableSlack
+          effectiveDoubleReach > effectiveSingleReach &&
+          verticalDelta <= effectiveDoubleReach + reachableSlack
         ) {
-          if (!bestDoubleAbove || verticalDelta < bestDoubleAbove.delta) {
-            bestDoubleAbove = {
-              platform,
-              delta: verticalDelta,
-              requiresDoubleJump: true,
-            };
+          if (
+            !bestDoubleAbove ||
+            verticalDelta < bestDoubleAbove.verticalDelta
+          ) {
+            bestDoubleAbove = { platform, verticalDelta };
           }
         }
       }
     } else {
       const distanceBelow = Math.abs(verticalDelta);
       if (distanceBelow <= maxLookahead) {
-        if (!bestBelow || distanceBelow < bestBelow.delta) {
-          bestBelow = {
-            platform,
-            delta: distanceBelow,
-            requiresDoubleJump: false,
-          };
+        if (!bestBelow || distanceBelow < Math.abs(bestBelow.verticalDelta)) {
+          bestBelow = { platform, verticalDelta };
         }
       }
     }
@@ -1752,79 +1897,56 @@ function selectAutoplayTarget(): AutoplayTarget | null {
 
   const velocityY = gameState.player.velocity.y;
 
+  let chosenPlatform: PlatformState | null = null;
+  let chosenDelta = 0;
+  let requiresDoubleJump = false;
+
   if (bestBelow && velocityY <= 0) {
-    return {
-      platformIndex: bestBelow.platform.platformIndex,
-      requiresDoubleJump: false,
-    };
+    chosenPlatform = bestBelow.platform;
+    chosenDelta = bestBelow.verticalDelta;
+  } else if (bestSingleAbove) {
+    chosenPlatform = bestSingleAbove.platform;
+    chosenDelta = bestSingleAbove.verticalDelta;
+  } else if (bestDoubleAbove) {
+    chosenPlatform = bestDoubleAbove.platform;
+    chosenDelta = bestDoubleAbove.verticalDelta;
+    requiresDoubleJump = true;
+  } else if (bestBelow) {
+    chosenPlatform = bestBelow.platform;
+    chosenDelta = bestBelow.verticalDelta;
   }
 
-  if (bestSingleAbove) {
-    return {
-      platformIndex: bestSingleAbove.platform.platformIndex,
-      requiresDoubleJump: false,
-    };
+  if (!chosenPlatform) return null;
+
+  if (
+    requiresDoubleJump &&
+    (effectiveDoubleReach <= effectiveSingleReach || extraRise <= 0)
+  ) {
+    requiresDoubleJump = false;
   }
 
-  if (bestDoubleAbove) {
-    return {
-      platformIndex: bestDoubleAbove.platform.platformIndex,
-      requiresDoubleJump: true,
-    };
-  }
+  const timeToLand = Math.max(
+    0,
+    estimateTimeToLanding(chosenDelta, requiresDoubleJump)
+  );
+  const landingX = projectPlatformX(chosenPlatform, timeToLand);
+  const initialDelta = landingX - gameState.player.position.x;
+  const direction: -1 | 0 | 1 =
+    initialDelta > 0 ? 1 : initialDelta < 0 ? -1 : 0;
 
-  if (bestBelow) {
-    return {
-      platformIndex: bestBelow.platform.platformIndex,
-      requiresDoubleJump: false,
-    };
-  }
-
-  return null;
+  return {
+    platformIndex: chosenPlatform.platformIndex,
+    requiresDoubleJump,
+    landingX,
+    direction,
+    aligned: direction === 0,
+    marker: undefined,
+  };
 }
 
 function isAutoplayTargetStillValid(target: AutoplayTarget): boolean {
   const platform = getPlatformByIndex(target.platformIndex);
   if (!platform) return false;
-
-  const playerBottom = gameState.player.position.y - gameState.player.radius;
-  const platformTop = platform.position.y + 0.5;
-  const verticalDelta = platformTop - playerBottom;
-  const reachableSlack = autoplayState.config.reachableSlack;
-  const baseRise = computeBaseRise();
-  const extraRise =
-    gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
-      ? computeDoubleRise()
-      : 0;
-
-  if (verticalDelta > baseRise + reachableSlack) {
-    if (!target.requiresDoubleJump) {
-      return false;
-    }
-    if (verticalDelta > baseRise + extraRise + reachableSlack) {
-      return false;
-    }
-  }
-
-  if (target.requiresDoubleJump && extraRise === 0) {
-    return false; // double jump no longer available
-  }
-
-  if (verticalDelta > autoplayState.config.maxLookahead) {
-    return false;
-  }
-
-  if (verticalDelta < -autoplayState.config.maxLookahead) {
-    return false;
-  }
-
-  if (
-    verticalDelta < -autoplayState.config.releaseBelowMargin &&
-    gameState.player.velocity.y >= 0
-  ) {
-    return false;
-  }
-
   return true;
 }
 
@@ -1858,55 +1980,98 @@ function updateAutoplay() {
 
   let currentTarget = autoplayState.currentTarget;
   if (currentTarget && !isAutoplayTargetStillValid(currentTarget)) {
+    disposeAutoplayMarker(autoplayState.currentTarget);
     currentTarget = null;
     autoplayState.currentTarget = null;
   }
 
   if (!currentTarget) {
+    disposeAutoplayMarker(autoplayState.currentTarget);
     currentTarget = selectAutoplayTarget();
     autoplayState.currentTarget = currentTarget;
   }
 
   if (!currentTarget) {
+    disposeAutoplayMarker(autoplayState.currentTarget);
     applyAutoplayDirection(0);
     return;
   }
 
   const platform = getPlatformByIndex(currentTarget.platformIndex);
   if (!platform) {
+    disposeAutoplayMarker(currentTarget);
     autoplayState.currentTarget = null;
     applyAutoplayDirection(0);
     return;
   }
 
+  if (!autoplayMarkerMaterial) {
+    autoplayMarkerMaterial = new THREE.MeshBasicMaterial({
+      color: 0xff00ff,
+      transparent: true,
+      opacity: 0.6,
+      depthTest: false,
+    });
+  }
+
+  if (!currentTarget.marker) {
+    const markerGeometry = new THREE.CylinderGeometry(0.4, 0.4, 0.05, 24);
+    const markerMesh = new THREE.Mesh(markerGeometry, autoplayMarkerMaterial);
+    markerMesh.rotation.x = Math.PI / 2;
+    markerMesh.renderOrder = 10;
+    currentTarget.marker = markerMesh;
+    scene.add(markerMesh);
+  }
+
   const playerBottom = gameState.player.position.y - gameState.player.radius;
   const platformTop = platform.position.y + 0.5;
   const verticalDelta = platformTop - playerBottom;
-  const deltaX = platform.position.x - gameState.player.position.x;
-  const absDeltaX = Math.abs(deltaX);
+  const reachableSlack = autoplayState.config.reachableSlack;
+  const singleReach = getSingleJumpReach();
+  const extraRise =
+    gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
+      ? computeDoubleRise()
+      : 0;
 
-  let desiredDirection = autoplayState.currentDirection;
-
-  if (desiredDirection === 0) {
-    if (absDeltaX > autoplayState.config.alignResumeTolerance) {
-      desiredDirection = deltaX > 0 ? 1 : -1;
-    }
-  } else if (
-    (desiredDirection === 1 && deltaX < 0) ||
-    (desiredDirection === -1 && deltaX > 0)
-  ) {
-    desiredDirection = 0;
-  } else if (absDeltaX <= autoplayState.config.alignStopTolerance) {
-    desiredDirection = 0;
+  if (currentTarget.marker) {
+    const markerY = platform.position.y + gameState.world.offset + 0.6;
+    currentTarget.marker.position.set(currentTarget.landingX, markerY, 0);
   }
 
-  applyAutoplayDirection(desiredDirection);
+  const deltaX = currentTarget.landingX - gameState.player.position.x;
 
+  if (!currentTarget.aligned) {
+    const dir = currentTarget.direction;
+    if (dir === 0) {
+      currentTarget.aligned = true;
+      applyAutoplayDirection(0);
+    } else {
+      const signedDistance = deltaX * dir;
+      if (
+        signedDistance <= autoplayState.config.alignLeadDistance ||
+        signedDistance <= 0
+      ) {
+        currentTarget.aligned = true;
+        currentTarget.direction = 0;
+        applyAutoplayDirection(0);
+      } else {
+        applyAutoplayDirection(dir);
+      }
+    }
+  } else {
+    applyAutoplayDirection(0);
+  }
+
+  const effectiveSingleReach = Math.min(
+    Math.max(computeBaseRise(), singleReach),
+    autoplayState.config.singleJumpCeiling
+  );
   const needsDoubleJump = currentTarget.requiresDoubleJump;
 
   const shouldDoubleJump =
     needsDoubleJump &&
-    verticalDelta > 0 &&
+    verticalDelta > effectiveSingleReach + reachableSlack &&
+    extraRise > 0 &&
     gameState.player.doubleJumpAvailable &&
     !gameState.player.hasDoubleJumped &&
     autoplayState.upHoldFramesRemaining === 0 &&
@@ -2448,8 +2613,6 @@ function updateGame() {
       gameState.player.position.y + gameState.world.offset;
   }
 
-
-
   // Generate more platforms as needed
   if (gameState.player.position.y > gameState.nextPlatformY - 20) {
     generatePlatforms();
@@ -2467,8 +2630,6 @@ function updateGame() {
 
   // Update score display
   scoreElement.textContent = `SCORE ${gameState.score}`;
-
-
 
   // Update high score display
   highScoreElement.textContent = `BEST ${gameState.highScore}`;
@@ -2530,8 +2691,6 @@ function updateGame() {
       }
     });
     gameState.explosions = [];
-
-
 
     // Reset particle positions around the reset world position with better distribution
     const positions = particles.geometry.attributes.position
@@ -2621,11 +2780,16 @@ function getResponsiveParticleSize(): number {
   const maxSize = 0.15; // Current desktop size
   const minWidth = 320;
   const maxWidth = 1200;
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const size = minSize + (maxSize - minSize) * 
-    Math.min(1, Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth)));
-  
+  const size =
+    minSize +
+    (maxSize - minSize) *
+      Math.min(
+        1,
+        Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth))
+      );
+
   return size;
 }
 
@@ -2762,8 +2926,6 @@ loader.load(
   }
 );
 
-
-
 // Add UI for score display
 const scoreElement = document.createElement("div");
 scoreElement.style.position = "fixed";
@@ -2802,11 +2964,15 @@ muteButtonElement.style.touchAction = "manipulation"; // Improve touch responsiv
 muteButtonElement.textContent = isMuted ? "SOUND OFF" : "SOUND ON";
 
 muteButtonElement.addEventListener("click", toggleMute);
-muteButtonElement.addEventListener("touchstart", (e) => {
-  e.stopPropagation(); // Prevent game touch handling
-  e.preventDefault();
-  toggleMute();
-}, { passive: false });
+muteButtonElement.addEventListener(
+  "touchstart",
+  (e) => {
+    e.stopPropagation(); // Prevent game touch handling
+    e.preventDefault();
+    toggleMute();
+  },
+  { passive: false }
+);
 
 document.body.appendChild(muteButtonElement);
 
@@ -2835,15 +3001,23 @@ autoplayToggleElement.addEventListener("click", (event) => {
   toggleAutoplay();
 });
 
-autoplayToggleElement.addEventListener("touchstart", (event) => {
-  event.stopPropagation();
-  event.preventDefault();
-  toggleAutoplay();
-}, { passive: false });
+autoplayToggleElement.addEventListener(
+  "touchstart",
+  (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    toggleAutoplay();
+  },
+  { passive: false }
+);
 
-autoplayToggleElement.addEventListener("touchend", (event) => {
-  event.preventDefault();
-}, { passive: false });
+autoplayToggleElement.addEventListener(
+  "touchend",
+  (event) => {
+    event.preventDefault();
+  },
+  { passive: false }
+);
 
 autoplayToggleElement.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") {
@@ -2883,9 +3057,15 @@ startPromptElement.style.cursor = "pointer";
 startPromptElement.style.textShadow =
   "0 0 10px #00ff40, 0 0 20px #00ff40, 0 0 40px #00ff40, 0 0 80px #00ff40";
 // Update text based on device type
-const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || 
-  ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-startPromptElement.innerHTML = isMobileDevice ? "TAP AND HOLD TO PLAY" : "PRESS SPACE TO START";
+const isMobileDevice =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent
+  ) ||
+  "ontouchstart" in window ||
+  navigator.maxTouchPoints > 0;
+startPromptElement.innerHTML = isMobileDevice
+  ? "TAP AND HOLD TO PLAY"
+  : "PRESS SPACE TO START";
 startPromptElement.addEventListener("click", () => {
   if (!gameState.gameStarted) {
     startGame();
@@ -2893,26 +3073,27 @@ startPromptElement.addEventListener("click", () => {
 });
 document.body.appendChild(startPromptElement);
 
-
-
 // Ensure proper mobile viewport configuration
 function setupMobileViewport() {
   // Add or update viewport meta tag for mobile optimization
-  let viewportMeta = document.querySelector('meta[name="viewport"]') as HTMLMetaElement;
-  
+  let viewportMeta = document.querySelector(
+    'meta[name="viewport"]'
+  ) as HTMLMetaElement;
+
   if (!viewportMeta) {
-    viewportMeta = document.createElement('meta');
-    viewportMeta.name = 'viewport';
+    viewportMeta = document.createElement("meta");
+    viewportMeta.name = "viewport";
     document.head.appendChild(viewportMeta);
   }
-  
+
   // Set mobile-optimized viewport settings
-  viewportMeta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, shrink-to-fit=no';
-  
+  viewportMeta.content =
+    "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, shrink-to-fit=no";
+
   // Prevent double-tap zoom on mobile
-  document.addEventListener('gesturestart', (e) => e.preventDefault());
-  document.addEventListener('gesturechange', (e) => e.preventDefault());
-  document.addEventListener('gestureend', (e) => e.preventDefault());
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+  document.addEventListener("gesturechange", (e) => e.preventDefault());
+  document.addEventListener("gestureend", (e) => e.preventDefault());
 }
 
 // Setup mobile viewport
@@ -2964,24 +3145,24 @@ window.addEventListener("resize", () => {
     window.innerWidth,
     window.innerHeight
   );
-  
+
   // Update responsive pixel size
   pixelPass.uniforms.pixelSize.value = getResponsivePixelSize();
-  
+
   // Update responsive camera positions
   const newCameraPositions = getResponsiveCameraPositions();
   cameraState.introPosition.z = newCameraPositions.introZ;
   cameraState.gamePosition.z = newCameraPositions.gameZ;
-  
+
   // Update particle size
   particles.material.size = getResponsiveParticleSize();
-  
+
   glitchPass.uniforms.resolution.value.set(
     window.innerWidth,
     window.innerHeight
   );
   crtPass.uniforms.resolution.value.set(window.innerWidth, window.innerHeight);
-  
+
   // Update responsive UI on resize (including orientation changes)
   updateResponsiveUI();
 });
@@ -2996,11 +3177,16 @@ function getResponsiveFontSize(): number {
   const maxSize = 40; // Maximum font size (current desktop size)
   const minWidth = 320; // Minimum expected screen width
   const maxWidth = 1200; // Width at which we reach max font size
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5); // Consider both portrait and landscape
-  const fontSize = minSize + (maxSize - minSize) * 
-    Math.min(1, Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth)));
-  
+  const fontSize =
+    minSize +
+    (maxSize - minSize) *
+      Math.min(
+        1,
+        Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth))
+      );
+
   return Math.round(fontSize);
 }
 
@@ -3010,11 +3196,16 @@ function getResponsiveSpacing(): number {
   const maxSpacing = 70; // Maximum spacing (current desktop)
   const minWidth = 320;
   const maxWidth = 1200;
-  
+
   const screenWidth = Math.min(window.innerWidth, window.innerHeight * 1.5);
-  const spacing = minSpacing + (maxSpacing - minSpacing) * 
-    Math.min(1, Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth)));
-  
+  const spacing =
+    minSpacing +
+    (maxSpacing - minSpacing) *
+      Math.min(
+        1,
+        Math.max(0, (screenWidth - minWidth) / (maxWidth - minWidth))
+      );
+
   return Math.round(spacing);
 }
 
@@ -3023,7 +3214,7 @@ function updateResponsiveUI() {
   const fontSize = getResponsiveFontSize();
   const spacing = getResponsiveSpacing();
   const fontSizeStyle = `${fontSize}px`;
-  
+
   // Update all text elements
   [
     scoreElement,
@@ -3037,25 +3228,23 @@ function updateResponsiveUI() {
       element.style.fontSize = fontSizeStyle;
     }
   });
-  
 
-  
   // Update positioning
   if (scoreElement) {
     scoreElement.style.top = `${spacing * 0.8}px`;
     scoreElement.style.right = `${spacing}px`;
   }
-  
+
   if (highScoreElement) {
     highScoreElement.style.top = `${spacing * 0.8}px`;
     highScoreElement.style.left = `${spacing}px`;
   }
-  
+
   if (muteButtonElement) {
     muteButtonElement.style.bottom = `${spacing * 0.8}px`;
     muteButtonElement.style.left = `${spacing}px`;
   }
-  
+
   if (lgtmElement) {
     lgtmElement.style.bottom = `${spacing * 0.8}px`;
     lgtmElement.style.right = `${spacing}px`;
@@ -3064,7 +3253,7 @@ function updateResponsiveUI() {
   if (autoplayToggleElement) {
     autoplayToggleElement.style.bottom = `${spacing * 0.8}px`;
   }
-  
+
   // Update scanline size
   updateScanlineSize();
 }
@@ -3082,8 +3271,6 @@ let hasTriggeredDoubleJump = false; // Track if double jump was triggered in thi
 let touchMoveThreshold = 1; // Minimum distance for movement recognition (more sensitive)
 let hasMoved = false; // Track if finger has moved significantly
 
-
-
 // Touch control handlers
 function handleTouchStart(event: TouchEvent) {
   event.preventDefault();
@@ -3096,42 +3283,45 @@ function handleTouchStart(event: TouchEvent) {
     isTouching = true;
     hasTriggeredDoubleJump = false; // Reset double jump flag
     hasMoved = false; // Reset movement tracking
-    
+
     // Handle game start on touch
     if (!gameState.gameStarted && !gameState.introAnimation.active) {
       startGame();
       return;
     }
-    
+
     // Don't trigger jump immediately - wait to see if it's a tap or drag
   }
 }
 
 function handleTouchMove(event: TouchEvent) {
   event.preventDefault();
-  if (!isTouching || event.touches.length === 0 || !gameState.gameStarted) return;
-  
+  if (!isTouching || event.touches.length === 0 || !gameState.gameStarted)
+    return;
+
   const touch = event.touches[0];
   const currentX = touch.clientX;
   const currentY = touch.clientY;
-  
+
   // Calculate movement from last touch position (for continuous movement)
   const deltaX = currentX - lastTouchX;
-  
+
   // Calculate total movement from start (for tap detection)
   const totalDeltaX = Math.abs(currentX - touchStartX);
   const totalDeltaY = Math.abs(currentY - touchStartY);
-  const totalMovement = Math.sqrt(totalDeltaX * totalDeltaX + totalDeltaY * totalDeltaY);
-  
+  const totalMovement = Math.sqrt(
+    totalDeltaX * totalDeltaX + totalDeltaY * totalDeltaY
+  );
+
   // Track if significant movement has occurred (for tap detection)
   if (totalMovement > 15) {
     hasMoved = true;
   }
-  
+
   // Clear previous movement keys
   gameState.keys.left = false;
   gameState.keys.right = false;
-  
+
   // Horizontal movement based on current drag direction
   if (Math.abs(deltaX) > touchMoveThreshold) {
     if (deltaX < 0) {
@@ -3140,37 +3330,40 @@ function handleTouchMove(event: TouchEvent) {
       gameState.keys.right = true; // Moving right
     }
   }
-  
+
   // Check for upward flick (fast upward movement)
   const currentTime = Date.now();
   const timeDelta = currentTime - touchStartTime;
   const upwardFlickY = touchStartY - currentY; // Upward movement from start
-  
+
   // Detect upward flick: fast upward movement in short time
   if (upwardFlickY > 30 && timeDelta < 200 && !hasTriggeredDoubleJump) {
     // Check if double jump is available
-    if (gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped) {
+    if (
+      gameState.player.doubleJumpAvailable &&
+      !gameState.player.hasDoubleJumped
+    ) {
       gameState.keys.up = true;
       hasTriggeredDoubleJump = true; // Prevent multiple double jumps in one touch session
-      
+
       // Small delay to register the jump, then clear the key
       setTimeout(() => {
         gameState.keys.up = false;
       }, 50);
     }
   }
-  
+
   // Update last touch position for next frame
   lastTouchX = currentX;
 }
 
 function handleTouchEnd(event: TouchEvent) {
   event.preventDefault();
-  
+
   // Check for tap (quick touch without much movement) for jump/double jump
   if (gameState.gameStarted && !hasTriggeredDoubleJump && !hasMoved) {
     const touchDuration = Date.now() - touchStartTime;
-    
+
     // If it was a quick tap (under 300ms) and no significant movement
     if (touchDuration < 300) {
       // Trigger the jump key press - let the game logic decide if it's regular or double jump
@@ -3181,11 +3374,11 @@ function handleTouchEnd(event: TouchEvent) {
       }, 50);
     }
   }
-  
+
   isTouching = false;
   hasTriggeredDoubleJump = false;
   hasMoved = false;
-  
+
   // Clear movement keys
   gameState.keys.left = false;
   gameState.keys.right = false;
@@ -3193,6 +3386,6 @@ function handleTouchEnd(event: TouchEvent) {
 }
 
 // Add touch event listeners
-window.addEventListener('touchstart', handleTouchStart, { passive: false });
-window.addEventListener('touchmove', handleTouchMove, { passive: false });
-window.addEventListener('touchend', handleTouchEnd, { passive: false });
+window.addEventListener("touchstart", handleTouchStart, { passive: false });
+window.addEventListener("touchmove", handleTouchMove, { passive: false });
+window.addEventListener("touchend", handleTouchEnd, { passive: false });
