@@ -1032,6 +1032,13 @@ type AutoplayTarget = {
   direction: -1 | 0 | 1;
   aligned: boolean;
   marker?: THREE.Mesh;
+  verticalDelta: number;
+  framesToImpact: number;
+  selectedFrame: number;
+  startLoopX: number;
+  targetLoop: number;
+  travelDistance: number;
+  completed: boolean;
 };
 
 const autoplayState = {
@@ -1043,16 +1050,16 @@ const autoplayState = {
   config: {
     maxLookahead: 12,
     minAboveClearance: 0.05,
-    doubleJumpGapThreshold: 3.2,
+    doubleJumpGapThreshold: 2.2,
     doubleJumpVelocityThreshold: 0.08,
     upHoldFrames: 5,
-    alignStopTolerance: 0.5,
-    alignResumeTolerance: 0.2,
-    alignLeadDistance: 0.4,
+    alignStopTolerance: 0.04,
+    alignResumeTolerance: 0.12,
+    alignLeadDistance: 0.3,
     descendVelocityThreshold: -0.08,
     releaseBelowMargin: 0.05,
-    reachableSlack: 0.12,
-    singleJumpCeiling: 3.8,
+    reachableSlack: 0.2,
+    singleJumpCeiling: 3.2,
     doubleJumpCeiling: 6.0,
   },
 };
@@ -1061,6 +1068,18 @@ type PlatformState = (typeof gameState.platforms)[number];
 
 let autoplayToggleElement: HTMLDivElement | null = null;
 let autoplayMarkerMaterial: THREE.MeshBasicMaterial | null = null;
+
+let simulationSpeed = 1;
+let autoplayFrame = 0;
+
+function setSimulationSpeed(multiplier: number) {
+  const clamped = Math.max(1, Math.min(120, Math.floor(multiplier)));
+  simulationSpeed = clamped;
+  console.info(`[Autoplay] Simulation speed set to x${simulationSpeed}`);
+}
+
+(window as unknown as { setSimulationSpeed?: (value: number) => void }).setSimulationSpeed =
+  setSimulationSpeed;
 
 function disposeAutoplayMarker(target: AutoplayTarget | null) {
   if (target && target.marker) {
@@ -1485,13 +1504,19 @@ function checkPlatformCollision() {
         gameState.player.position.y = cubeTop + playerRadius;
 
         disposeAutoplayMarker(autoplayState.currentTarget);
-        autoplayState.currentTarget = null;
         releaseAutoplayInputs();
         applyAutoplayDirection(0);
 
         // Reset double jump availability
         gameState.player.doubleJumpAvailable = true;
         gameState.player.hasDoubleJumped = false;
+        autoplayState.lastDoubleJumpTarget = null;
+
+        if (autoplayState.enabled) {
+          autoplayState.currentTarget = selectAutoplayTarget();
+        } else {
+          autoplayState.currentTarget = null;
+        }
 
         // Calculate pitch based on score for progression feeling - much slower progression
         const pitchMultiplier = 1 + gameState.score * 0.005; // Changed from 0.02 to 0.005 - 4x slower
@@ -1608,6 +1633,12 @@ function handleKeyDown(event: KeyboardEvent) {
   keyPressed[event.code] = !keys[event.code];
   keys[event.code] = true;
 
+  if (event.code === "KeyT") {
+    simulationSpeed = simulationSpeed === 1 ? 50 : 1;
+    console.info(`[Autoplay] Turbo ${simulationSpeed === 1 ? "off" : "on (x50)"}`);
+    return;
+  }
+
   if (event.code === "KeyP") {
     toggleAutoplay();
     return;
@@ -1696,6 +1727,7 @@ function triggerAutoplayDoubleJump(target: AutoplayTarget) {
   gameState.keys.up = true;
   keyPressed["Space"] = true;
   autoplayState.lastDoubleJumpTarget = target.platformIndex;
+  target.requiresDoubleJump = false;
 }
 
 function applyAutoplayDirection(direction: -1 | 0 | 1) {
@@ -1832,28 +1864,111 @@ function getPlatformByIndex(index: number): PlatformState | null {
   );
 }
 
+function toLoopCoordinate(
+  value: number,
+  halfWidth: number,
+  worldWidth: number
+): number {
+  const normalized = value + halfWidth;
+  const mod = normalized % worldWidth;
+  return mod < 0 ? mod + worldWidth : mod;
+}
+
+function loopDistance(
+  start: number,
+  end: number,
+  worldWidth: number,
+  direction: -1 | 1
+): number {
+  if (direction === 1) {
+    return (end - start + worldWidth) % worldWidth;
+  }
+  return (start - end + worldWidth) % worldWidth;
+}
+
+function unwrapToNearest(
+  value: number,
+  reference: number,
+  halfWidth: number,
+  worldWidth: number
+): number {
+  let result = value;
+  while (result - reference > halfWidth) {
+    result -= worldWidth;
+  }
+  while (result - reference < -halfWidth) {
+    result += worldWidth;
+  }
+  return result;
+}
+
 function selectAutoplayTarget(): AutoplayTarget | null {
+  const config = autoplayState.config;
   const playerBottom = gameState.player.position.y - gameState.player.radius;
-  const maxLookahead = autoplayState.config.maxLookahead;
-  const reachableSlack = autoplayState.config.reachableSlack;
+  const maxLookahead = config.maxLookahead;
+  const reachableSlack = config.reachableSlack;
   const singleReach = getSingleJumpReach();
   const baseRise = computeBaseRise();
   const effectiveSingleReach = Math.min(
     Math.max(baseRise, singleReach),
-    autoplayState.config.singleJumpCeiling
+    config.singleJumpCeiling
   );
   const extraRise =
     gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
       ? computeDoubleRise()
       : 0;
-  const effectiveDoubleReach = Math.min(
-    effectiveSingleReach + extraRise,
-    autoplayState.config.doubleJumpCeiling
-  );
+  const effectiveDoubleReach = extraRise > 0
+    ? Math.min(effectiveSingleReach + extraRise, config.doubleJumpCeiling)
+    : effectiveSingleReach;
+
+  const playerX = gameState.player.position.x;
+  const halfWidth =
+    camera.aspect *
+    Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) *
+    camera.position.z;
+  const worldWidth = halfWidth * 2;
+  const playerLoop = toLoopCoordinate(playerX, halfWidth, worldWidth);
+
+  const horizontalDistance = (targetX: number) => {
+    const loop = toLoopCoordinate(targetX, halfWidth, worldWidth);
+    const right = (loop - playerLoop + worldWidth) % worldWidth;
+    const left = (playerLoop - loop + worldWidth) % worldWidth;
+    return Math.min(right, left);
+  };
 
   type Candidate = {
     platform: PlatformState;
     verticalDelta: number;
+    requiresDoubleJump: boolean;
+    horizontalScore: number;
+  };
+
+  const epsilon = 1e-4;
+
+  const pickBetter = (current: Candidate | null, candidate: Candidate) => {
+    if (!current) return candidate;
+    if (candidate.verticalDelta < current.verticalDelta - epsilon) {
+      return candidate;
+    }
+    if (Math.abs(candidate.verticalDelta - current.verticalDelta) <= epsilon) {
+      return candidate.horizontalScore < current.horizontalScore - epsilon
+        ? candidate
+        : current;
+    }
+    return current;
+  };
+
+  const candidateHorizontalScore = (
+    platform: PlatformState,
+    delta: number,
+    requiresDoubleJump: boolean
+  ) => {
+    const timeEstimate = Math.max(
+      0,
+      estimateTimeToLanding(delta, requiresDoubleJump)
+    );
+    const projectedX = projectPlatformX(platform, timeEstimate);
+    return horizontalDistance(projectedX);
   };
 
   let bestSingleAbove: Candidate | null = null;
@@ -1864,83 +1979,145 @@ function selectAutoplayTarget(): AutoplayTarget | null {
     const platformTop = platform.position.y + 0.5;
     const verticalDelta = platformTop - playerBottom;
 
-    if (verticalDelta > autoplayState.config.minAboveClearance) {
+    if (verticalDelta >= config.minAboveClearance) {
       if (verticalDelta <= maxLookahead) {
         if (verticalDelta <= effectiveSingleReach + reachableSlack) {
-          if (
-            !bestSingleAbove ||
-            verticalDelta < bestSingleAbove.verticalDelta
-          ) {
-            bestSingleAbove = { platform, verticalDelta };
-          }
+          bestSingleAbove = pickBetter(bestSingleAbove, {
+            platform,
+            verticalDelta,
+            requiresDoubleJump: false,
+            horizontalScore: candidateHorizontalScore(
+              platform,
+              verticalDelta,
+              false
+            ),
+          });
         } else if (
-          effectiveDoubleReach > effectiveSingleReach &&
+          extraRise > 0 &&
           verticalDelta <= effectiveDoubleReach + reachableSlack
         ) {
-          if (
-            !bestDoubleAbove ||
-            verticalDelta < bestDoubleAbove.verticalDelta
-          ) {
-            bestDoubleAbove = { platform, verticalDelta };
-          }
+          bestDoubleAbove = pickBetter(bestDoubleAbove, {
+            platform,
+            verticalDelta,
+            requiresDoubleJump: true,
+            horizontalScore: candidateHorizontalScore(
+              platform,
+              verticalDelta,
+              true
+            ),
+          });
         }
       }
     } else {
       const distanceBelow = Math.abs(verticalDelta);
       if (distanceBelow <= maxLookahead) {
-        if (!bestBelow || distanceBelow < Math.abs(bestBelow.verticalDelta)) {
-          bestBelow = { platform, verticalDelta };
-        }
+        bestBelow = pickBetter(bestBelow, {
+          platform,
+          verticalDelta,
+          requiresDoubleJump: false,
+          horizontalScore: candidateHorizontalScore(
+            platform,
+            verticalDelta,
+            false
+          ),
+        });
       }
     }
   }
 
   const velocityY = gameState.player.velocity.y;
 
-  let chosenPlatform: PlatformState | null = null;
-  let chosenDelta = 0;
-  let requiresDoubleJump = false;
+  let chosen: Candidate | null = null;
 
-  if (bestBelow && velocityY <= 0) {
-    chosenPlatform = bestBelow.platform;
-    chosenDelta = bestBelow.verticalDelta;
-  } else if (bestSingleAbove) {
-    chosenPlatform = bestSingleAbove.platform;
-    chosenDelta = bestSingleAbove.verticalDelta;
+  if (bestSingleAbove) {
+    chosen = bestSingleAbove;
   } else if (bestDoubleAbove) {
-    chosenPlatform = bestDoubleAbove.platform;
-    chosenDelta = bestDoubleAbove.verticalDelta;
-    requiresDoubleJump = true;
+    chosen = bestDoubleAbove;
+  } else if (bestBelow && velocityY <= 0) {
+    chosen = bestBelow;
   } else if (bestBelow) {
-    chosenPlatform = bestBelow.platform;
-    chosenDelta = bestBelow.verticalDelta;
+    chosen = bestBelow;
   }
 
-  if (!chosenPlatform) return null;
-
-  if (
-    requiresDoubleJump &&
-    (effectiveDoubleReach <= effectiveSingleReach || extraRise <= 0)
-  ) {
-    requiresDoubleJump = false;
+  if (!chosen) {
+    let fallbackPlatform: PlatformState | null = null;
+    let fallbackDelta = Infinity;
+    for (const platform of gameState.platforms) {
+      const platformTop = platform.position.y + 0.5;
+      const delta = platformTop - playerBottom;
+      if (
+        delta >= -config.releaseBelowMargin &&
+        Math.abs(delta) < Math.abs(fallbackDelta)
+      ) {
+        fallbackPlatform = platform;
+        fallbackDelta = delta;
+      }
+    }
+    if (fallbackPlatform) {
+      const needsDouble =
+        fallbackDelta > effectiveSingleReach + reachableSlack && extraRise > 0;
+      chosen = {
+        platform: fallbackPlatform,
+        verticalDelta: fallbackDelta,
+        requiresDoubleJump: needsDouble,
+        horizontalScore: candidateHorizontalScore(
+          fallbackPlatform,
+          fallbackDelta,
+          needsDouble
+        ),
+      };
+    }
   }
+
+  if (!chosen) return null;
+
+  if (chosen.requiresDoubleJump && extraRise <= 0) {
+    chosen.requiresDoubleJump = false;
+  }
+
+  const platform = chosen.platform;
+  const requiresDoubleJump = chosen.requiresDoubleJump;
+  const verticalDelta = chosen.verticalDelta;
 
   const timeToLand = Math.max(
     0,
-    estimateTimeToLanding(chosenDelta, requiresDoubleJump)
+    estimateTimeToLanding(verticalDelta, requiresDoubleJump)
   );
-  const landingX = projectPlatformX(chosenPlatform, timeToLand);
-  const initialDelta = landingX - gameState.player.position.x;
-  const direction: -1 | 0 | 1 =
-    initialDelta > 0 ? 1 : initialDelta < 0 ? -1 : 0;
+  const framesToImpact = Math.max(1, Math.round(timeToLand));
+  const landingX = projectPlatformX(platform, timeToLand);
+  const landingLoop = toLoopCoordinate(landingX, halfWidth, worldWidth);
+
+  const distanceRight = (landingLoop - playerLoop + worldWidth) % worldWidth;
+  const distanceLeft = (playerLoop - landingLoop + worldWidth) % worldWidth;
+
+  let direction: -1 | 0 | 1 = 0;
+  let travelDistance = 0;
+  const minimalDistance = Math.min(distanceRight, distanceLeft);
+
+  if (minimalDistance > config.alignStopTolerance) {
+    if (distanceRight <= distanceLeft) {
+      direction = 1;
+      travelDistance = distanceRight;
+    } else {
+      direction = -1;
+      travelDistance = distanceLeft;
+    }
+  }
 
   return {
-    platformIndex: chosenPlatform.platformIndex,
+    platformIndex: platform.platformIndex,
     requiresDoubleJump,
     landingX,
     direction,
     aligned: direction === 0,
     marker: undefined,
+    verticalDelta,
+    framesToImpact,
+    selectedFrame: autoplayFrame,
+    startLoopX: playerLoop,
+    targetLoop: landingLoop,
+    travelDistance,
+    completed: direction === 0,
   };
 }
 
@@ -1954,6 +2131,8 @@ function updateAutoplay() {
   if (!autoplayState.enabled) {
     return;
   }
+
+  autoplayFrame += 1;
 
   if (!gameState.gameStarted) {
     if (!gameState.introAnimation.active) {
@@ -1997,6 +2176,14 @@ function updateAutoplay() {
     return;
   }
 
+  const config = autoplayState.config;
+  const playerX = gameState.player.position.x;
+  const halfWidth =
+    camera.aspect *
+    Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) *
+    camera.position.z;
+  const worldWidth = halfWidth * 2;
+
   const platform = getPlatformByIndex(currentTarget.platformIndex);
   if (!platform) {
     disposeAutoplayMarker(currentTarget);
@@ -2026,59 +2213,116 @@ function updateAutoplay() {
   const playerBottom = gameState.player.position.y - gameState.player.radius;
   const platformTop = platform.position.y + 0.5;
   const verticalDelta = platformTop - playerBottom;
-  const reachableSlack = autoplayState.config.reachableSlack;
+  currentTarget.verticalDelta = verticalDelta;
+
+  const updatedTimeToLand = Math.max(
+    0,
+    estimateTimeToLanding(verticalDelta, currentTarget.requiresDoubleJump)
+  );
+  currentTarget.framesToImpact = Math.max(1, Math.round(updatedTimeToLand));
+
+  const updatedLandingX = projectPlatformX(platform, updatedTimeToLand);
+  currentTarget.landingX = updatedLandingX;
+
+  const reachableSlack = config.reachableSlack;
   const singleReach = getSingleJumpReach();
+  const baseRise = computeBaseRise();
+  const effectiveSingleReach = Math.min(
+    Math.max(baseRise, singleReach),
+    config.singleJumpCeiling
+  );
   const extraRise =
     gameState.player.doubleJumpAvailable && !gameState.player.hasDoubleJumped
       ? computeDoubleRise()
       : 0;
 
-  if (currentTarget.marker) {
-    const markerY = platform.position.y + gameState.world.offset + 0.6;
-    currentTarget.marker.position.set(currentTarget.landingX, markerY, 0);
+  if (
+    !currentTarget.completed &&
+    !currentTarget.requiresDoubleJump &&
+    extraRise > 0 &&
+    verticalDelta > effectiveSingleReach + reachableSlack
+  ) {
+    currentTarget.requiresDoubleJump = true;
   }
 
-  const deltaX = currentTarget.landingX - gameState.player.position.x;
+  const playerLoop = toLoopCoordinate(playerX, halfWidth, worldWidth);
+  const targetLoop = toLoopCoordinate(updatedLandingX, halfWidth, worldWidth);
+  currentTarget.targetLoop = targetLoop;
 
-  if (!currentTarget.aligned) {
-    const dir = currentTarget.direction;
-    if (dir === 0) {
+  const displayLandingX = unwrapToNearest(
+    updatedLandingX,
+    playerX,
+    halfWidth,
+    worldWidth
+  );
+
+  if (currentTarget.marker) {
+    const markerY = platform.position.y + gameState.world.offset + 0.6;
+    currentTarget.marker.position.set(displayLandingX, markerY, 0);
+  }
+
+  const deltaToTargetX = displayLandingX - playerX;
+
+  if (currentTarget.direction === 0) {
+    const absDelta = Math.abs(deltaToTargetX);
+    if (absDelta > config.alignResumeTolerance) {
+      currentTarget.direction = deltaToTargetX > 0 ? 1 : -1;
+      currentTarget.completed = false;
+      currentTarget.aligned = false;
+      currentTarget.startLoopX = playerLoop;
+    }
+  }
+
+  if (currentTarget.direction === 0) {
+    currentTarget.travelDistance = 0;
+    currentTarget.completed = true;
+    currentTarget.aligned = true;
+    gameState.player.velocity.x = 0;
+    applyAutoplayDirection(0);
+  } else {
+    const progress = loopDistance(
+      currentTarget.startLoopX,
+      playerLoop,
+      worldWidth,
+      currentTarget.direction
+    );
+    const desiredDistance = loopDistance(
+      currentTarget.startLoopX,
+      currentTarget.targetLoop,
+      worldWidth,
+      currentTarget.direction
+    );
+    const clampedDistance = Math.max(desiredDistance, progress);
+    currentTarget.travelDistance = clampedDistance;
+
+    const remaining = clampedDistance - progress;
+
+    if (remaining <= config.alignStopTolerance) {
+      if (!currentTarget.completed) {
+        gameState.player.velocity.x = 0;
+      }
+      currentTarget.completed = true;
       currentTarget.aligned = true;
       applyAutoplayDirection(0);
     } else {
-      const signedDistance = deltaX * dir;
-      if (
-        signedDistance <= autoplayState.config.alignLeadDistance ||
-        signedDistance <= 0
-      ) {
-        currentTarget.aligned = true;
-        currentTarget.direction = 0;
-        applyAutoplayDirection(0);
-      } else {
-        applyAutoplayDirection(dir);
-      }
+      currentTarget.completed = false;
+      currentTarget.aligned = false;
+      applyAutoplayDirection(currentTarget.direction);
     }
-  } else {
-    applyAutoplayDirection(0);
   }
 
-  const effectiveSingleReach = Math.min(
-    Math.max(computeBaseRise(), singleReach),
-    autoplayState.config.singleJumpCeiling
-  );
   const needsDoubleJump = currentTarget.requiresDoubleJump;
 
   const shouldDoubleJump =
     needsDoubleJump &&
-    verticalDelta > effectiveSingleReach + reachableSlack &&
-    extraRise > 0 &&
     gameState.player.doubleJumpAvailable &&
     !gameState.player.hasDoubleJumped &&
     autoplayState.upHoldFramesRemaining === 0 &&
-    gameState.player.velocity.y > 0 &&
-    gameState.player.velocity.y <
-      autoplayState.config.doubleJumpVelocityThreshold &&
-    autoplayState.lastDoubleJumpTarget !== currentTarget.platformIndex;
+    extraRise > 0 &&
+    autoplayState.lastDoubleJumpTarget !== currentTarget.platformIndex &&
+    (verticalDelta >= config.doubleJumpGapThreshold ||
+      verticalDelta > effectiveSingleReach + reachableSlack ||
+      gameState.player.velocity.y <= 0);
 
   if (shouldDoubleJump) {
     triggerAutoplayDoubleJump(currentTarget);
@@ -3113,7 +3357,10 @@ function animate() {
   requestAnimationFrame(animate);
 
   // Update game logic
-  updateGame();
+  const steps = Math.max(1, Math.min(120, simulationSpeed));
+  for (let i = 0; i < steps; i++) {
+    updateGame();
+  }
 
   // Update space background animation
   const backgroundMaterial = spaceBackground.material as THREE.ShaderMaterial;
